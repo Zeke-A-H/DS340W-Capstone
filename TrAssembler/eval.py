@@ -384,6 +384,8 @@ def compute_metrics_only(args, category: str):
         raise FileNotFoundError(f'No reconstructed outputs in {out_dir}; generate Stage 2 predictions first')
     ids_path = Path(args.data_root)/'splits'/f'{category}_test_ids.txt'
     ids = [line.strip() for line in ids_path.read_text().splitlines() if line.strip()]
+    if getattr(args,'max_samples',None):
+        ids = ids[:args.max_samples]
     if not ids:
         raise ValueError(f'No test IDs in {ids_path}')
     rows=[]
@@ -973,13 +975,25 @@ def main():
         raise FileNotFoundError(f'No last.ckpt found in {model_dir} or its checkpoints directory')
     config_path = model_dir / '.hydra' / 'config.yaml'
     config = OmegaConf.load(config_path if config_path.is_file() else Path(__file__).with_name('config.yaml'))
-    if args.category:
-        config.category = args.category
-    config.dataset = 'original'
-    stats_path = args.stats_path or model_dir/f'{config.category}_mean_scale_stats.json'
-    if not stats_path.is_file():
-        stats_path = Path(args.data_root)/f'{config.category}_mean_scale_stats.json'
-    h5_root = args.predictions_dir or Path(args.data_root)/'output/llamaft_h5'/config.category
+    shared_scene_checkpoint = config.get('dataset') == 'scenes'
+    data_category = args.category or config.category
+    if shared_scene_checkpoint:
+        if config.category != 'scene' or config.get('task','geometry') != 'geometry':
+            raise ValueError('Expected a scene-trained geometry checkpoint')
+        if data_category not in ('chair','table','storagefurniture') or not args.direct_sampling:
+            raise ValueError('Scene-trained models on isolated inputs require --category and --direct_sampling')
+        if args.predictions_dir is None or args.output_dir == 'data/output/trassembler_h5':
+            raise ValueError('Use explicit separate --predictions_dir and --output_dir for cross-dataset inference')
+        stats_path = args.stats_path or model_dir/'mean_scale_stats.json'
+        if not Path(stats_path).is_file():
+            raise FileNotFoundError(f'Scene training statistics missing: {stats_path}; no original-category fallback is allowed')
+    else:
+        config.category = data_category
+        config.dataset = 'original'
+        stats_path = args.stats_path or model_dir/f'{data_category}_mean_scale_stats.json'
+        if not stats_path.is_file():
+            stats_path = Path(args.data_root)/f'{data_category}_mean_scale_stats.json'
+    h5_root = args.predictions_dir or Path(args.data_root)/'output/llamaft_h5'/data_category
     model = GMFlowModel.load_from_checkpoint(ckpt_path,
                                                    args=config, embed_dim=config.network.embed_dim, num_heads=config.network.num_heads, dropout=config.network.dropout,
                                   bias=True, scaling_factor=1., args_range=np.array([-1., 1.]),
@@ -991,11 +1005,11 @@ def main():
         [ToTensor(), Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])]
     )
     
-    args.output_dir = os.path.join(args.output_dir, config.category)
+    args.output_dir = os.path.join(args.output_dir, data_category)
 
 
     clip_model, preprocess = clip.load("ViT-B/32", device='cuda')
-    name_db = list(set(json.load(open(f'data/partnet2common_{config.category}.json')).values()))
+    name_db = list(set(json.load(open(f'data/partnet2common_{data_category}.json')).values()))
     name_db = [name[:name.find('/')] if '/' in name else name for name in name_db]
     name_embeddings_db = clip_model.encode_text(clip.tokenize(name_db).to('cuda')).cpu().numpy()
     name_embeddings_db /= np.linalg.norm(name_embeddings_db, axis=1, keepdims=True)
@@ -1007,10 +1021,12 @@ def main():
     out_dir = Path(args.output_dir)
     out_dir.mkdir(exist_ok=True, parents=True)
 
-    test_ids = open(f'data/splits/{config.category}_test_ids.txt').read().splitlines()
+    test_ids = open(f'data/splits/{data_category}_test_ids.txt').read().splitlines()
     test_ids = [int(i) for i in test_ids]
+    if args.max_samples:
+        test_ids = test_ids[:args.max_samples]
 
-    gt_data_root = Path(f'data/raw_annotated/{config.category}')
+    gt_data_root = Path(f'data/raw_annotated/{data_category}')
 
     occs = []
     cds = []
@@ -1053,7 +1069,7 @@ def main():
         part_names = list(sorted([n for n in h5 if n != 'vec' and '_bbox' not in n]))  # this has no effect, h5 will treat / as hierarchy
 
         if not args.direct_sampling:
-            gt_h5_path = f'data/raw_annotated/{config.category}/{data_id}/cad.h5'
+            gt_h5_path = f'data/raw_annotated/{data_category}/{data_id}/cad.h5'
             gt_h5 = h5py.File(gt_h5_path, 'r')
             gt_part_names = list(sorted([n for n in gt_h5 if n != 'vec' and '_bbox' not in n]))  # this has no effect, h5 will treat / as hierarchy
         cnt += 1
@@ -1061,10 +1077,10 @@ def main():
 
         image_path = f'data/blender_renderings/{data_id}.png'
         image = cv2.imread(image_path)[..., ::-1].copy()
-        image = image_transform(image)
+        image = torch.from_numpy(crop_tensor(image_path)) if shared_scene_checkpoint else image_transform(image)
         rgb_gt = cv2.imread(image_path)[..., ::-1].copy()
 
-        sample = create_sample(h5, part_names, data_id, image, do_retrieval, name_embeddings_db, clip_model)
+        sample = create_sample(h5, part_names, data_id, image, do_retrieval, name_embeddings_db, clip_model, group_by_base=shared_scene_checkpoint)
         if not args.direct_sampling:
             gt_sample = create_sample(gt_h5, gt_part_names, data_id, image, do_retrieval, name_embeddings_db, clip_model)
 
@@ -1119,8 +1135,8 @@ def main():
         cmd = batch['command'][i]  # [P, L]
         cmd_mask = batch['command_mask'][i]  # [P, L]
         arg_mask = batch['args_mask'][i]  # [P, L, N]
-        args = batch['args'][i]  # [P, L, N]
-        args[arg_mask > 0] = pred_args[i][arg_mask > 0]  # overwrite the args with predicted args
+        cad_args = batch['args'][i]  # [P, L, N]
+        cad_args[arg_mask > 0] = pred_args[i][arg_mask > 0]  # overwrite the args with predicted args
 
         part_cad_vec_out = {} # Renamed to avoid conflict
         for p in range(cmd_mask.shape[0]):
@@ -1128,7 +1144,7 @@ def main():
                 part_vec = []
                 for l in range(cmd_mask.shape[1]):
                     if cmd_mask[p][l] > 0:
-                        arg = args[p][l].cpu().numpy()
+                        arg = cad_args[p][l].cpu().numpy()
                         cmd_type = cmd[p][l].item()
                         if cmd_type == 1: # ARC
                             # Ensure angle is within valid range if needed, though denormalization should handle it
@@ -1171,9 +1187,13 @@ def main():
             for part_name in part_cad_vec_out.keys():
                 h5_out.create_dataset(part_name, data=part_cad_vec_out[part_name], dtype=float)
 
-        metadata = dict(sample_id=str(data_id), category=config.category, dataset='original',
+        metadata = dict(sample_id=str(data_id), category=data_category, dataset='original',
                         model_checkpoint=str(ckpt_path.resolve()), checkpoint_mtime_ns=ckpt_path.stat().st_mtime_ns,
                         status='success', coordinate_system='normalized_object_local',
+                        training_dataset=config.dataset, training_category=config.category,
+                        mean_scale_stats_path=str(Path(stats_path).resolve()),
+                        input_preprocessing='scene_crop_400_bilinear' if shared_scene_checkpoint else 'original_image_tensor',
+                        part_index_grouping='base_name' if shared_scene_checkpoint else 'legacy',
                         inference_options=dict(text_emb_retrieval=args.text_emb_retrieval,
                                                symmetry_refinement=not args.direct_sampling, use_gt_arc_args=not args.direct_sampling,
                                                sampler_shift=float(model.shift)))
@@ -1185,7 +1205,7 @@ def main():
     mean_cd = np.mean(valid_cds) if valid_cds else float('nan')
 
     print(f'\n{"="*60}')
-    print(f'Geometry Evaluation Results ({config.category})')
+    print(f'Geometry Evaluation Results ({data_category})')
     print(f'{"="*60}')
     print(f'Total processed: {len(test_ids)}')
     print(f'Successful generations (OCC > 0): {sum(occs)}')
@@ -1196,12 +1216,12 @@ def main():
     # Part Segmentation Evaluation
     if args.eval_partseg:
         print(f'\n{"="*60}')
-        print(f'Part Segmentation Evaluation ({config.category})')
+        print(f'Part Segmentation Evaluation ({data_category})')
         print(f'{"="*60}')
         
         partseg_metrics = evaluate_partseg(
             obj_dir=str(out_dir),
-            category=config.category.capitalize() if config.category != 'storagefurniture' else 'Storagefurniture',
+            category=data_category.capitalize() if data_category != 'storagefurniture' else 'Storagefurniture',
             checkpoint_dir=args.partseg_ckpt_dir,
             data_root=args.data_root,
             batch_size=32,

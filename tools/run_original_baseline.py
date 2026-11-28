@@ -22,7 +22,17 @@ def main():
     parser.add_argument('category',choices=CATEGORIES)
     parser.add_argument('--domain',choices=['scenes','original','both'],default='scenes')
     parser.add_argument('--check_only',action='store_true')
+    parser.add_argument('--protocol',choices=['direct','readme'],default='direct',help='readme: original isolated tests with retrieval and reference guidance; fail preflight if inputs are missing')
     args=parser.parse_args();category=args.category
+    if args.protocol=='readme':
+        if args.domain!='original':parser.error('--protocol readme requires --domain original')
+        from check_paper_reproduction import audit
+        report=audit(category)
+        destination=ROOT/'data/output/paper_reproduction'/category/'input_audit.json'
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        destination.write_text(json.dumps(report,indent=2)+'\n')
+        if not report['ready_for_released_readme_inference']:
+            raise SystemExit(f'Reproduction blocked before model loading: {len(report["missing_symmetry_ids"])} missing symmetry labels, {len(report["invalid_symmetry_ids"])} invalid labels, {len(report["missing_required_files"])} missing files. Audit: {destination}')
     adapter_root=ROOT/'data/ckpts/hf/llamaft'/category
     adapters=[p for p in adapter_root.glob('checkpoint-*') if (p/'adapter_config.json').is_file()]
     if not adapters:
@@ -46,8 +56,8 @@ def main():
     print(json.dumps(dict(category=category,adapter=str(adapter),model=str(model),test_images=counts),indent=2),flush=True)
     if args.check_only:return
     for domain in domains:
-        root=ROOT/'data/output/baselines'/f'original_on_{domain}'
-        structures=root/'llamaft'/category/'test'
+        root=ROOT/'data/output/baselines'/('readme_original' if args.protocol=='readme' else f'original_on_{domain}')
+        structures=(ROOT/'data/output/baselines/original_on_original' if args.protocol=='readme' else root)/'llamaft'/category/'test'
         objects=root/'trassembler'/category/'test'
         run(['LlamaFT/infer.py','--dataset',domain,'--adapter_source','original','--category',category,
              '--adapter_path',adapter,'--split','test','--out_dir',structures,'--save_text','--skip_existing'])
@@ -58,14 +68,14 @@ def main():
         else:
             # The original inference path appends its category to the output root.
             run(['TrAssembler/eval.py','--category',category,'--model_dir',model,'--predictions_dir',structures,
-                 '--output_dir',root/'trassembler','--sampler_shift','0.5','--direct_sampling','--skip_processed'])
+                 '--output_dir',root/'trassembler',*(['--text_emb_retrieval','--sampler_shift','1.0'] if args.protocol=='readme' else ['--sampler_shift','0.5','--direct_sampling']),'--skip_processed'])
             isolated=root/'trassembler'/category
             run(['TrAssembler/eval.py','--metrics_only','--category',category,'--model_dir',model,
                  '--output_dir',isolated,'--eval_partseg'])
         (root/category).mkdir(parents=True,exist_ok=True)
         (root/category/'experiment.json').write_text(json.dumps(dict(training='original',test_domain=domain,
              category=category,adapter=str(adapter),geometry_checkpoint=str(model/'last.ckpt'),
-             protocol=dict(reference_symmetry=False,reference_arc=False,text_retrieval=False,sampler_shift=.5)),indent=2)+'\n')
+             protocol=dict(name=args.protocol,reference_symmetry=args.protocol=='readme',reference_arc=args.protocol=='readme',text_retrieval=args.protocol=='readme',sampler_shift=1. if args.protocol=='readme' else .5)),indent=2)+'\n')
 
 
 if __name__=='__main__':
