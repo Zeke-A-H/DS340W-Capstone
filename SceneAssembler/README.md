@@ -433,11 +433,11 @@ data/env-linux/bin/python tools/render_model_comparison.py
 
 The current comparison set's `figures/` directory receives compact PNG figures.
 The top shows the reference image and reference CAD once each; the bottom shows
-each model's reconstructed mesh. Labels are Original Model, Scene Crops Model,
+each model's reconstructed mesh. Labels are Original Model, Complete Scene Model,
 and the matching object-count specialist where applicable.
 `49764_2_model_columns.*` compares original, shared, and 4-object specialist
 pipelines on an identical chair crop. `49764_scene_model_columns.*` compares
-original and shared assembled scenes on the same complete input. All CAD panels
+original, complete-scene, and matching specialist mesh assemblies on the same complete input. The specialist preview applies the same annotated transforms to its per-object meshes; it does not add STEP assemblies or evaluation results. All CAD panels
 share a camera and limits; individual predictions retain their existing common
 normalization and are not independently aligned or scaled. The object reference
 is the CAD-ified target; object CD scores elsewhere use `raw.obj` geometry.
@@ -447,3 +447,17 @@ The scene input is cropped around annotated foreground objects for display only;
 the inference inputs are unchanged. `model_comparison_manifest.json`
 records source meshes/checkpoints and the explicit sample selection. These are
 illustrative cases; best/median/worst examples provide a separate view of spread.
+
+Specialist examples across all scene sizes can be generated with:
+
+```bash
+data/env-linux/bin/python tools/render_specialist_examples.py
+```
+
+`figures/scene_specialists_examples.png` has columns for the 1-, 2-, 3-, and
+4-object conditions and rows for the input scene, Original Model, Complete
+Scene Model, matching scene-size specialist reconstruction, and reference CAD. The first held-out scene ID in each group is selected, rather
+than selecting by reconstruction quality. These are different objects/scenes,
+not a controlled object-count comparison. All placements are annotated, and
+prediction/reference views and display crops match within each column. Source
+predictions, checkpoint names and transforms are saved in its manifest JSON.

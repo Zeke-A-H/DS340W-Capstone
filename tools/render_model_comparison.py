@@ -70,7 +70,7 @@ def main():
     source=json.loads(source_path.read_text());refs={r['object_id']:r for r in source['objects']}
     count=scene['expected_objects'];category=record['category']
     paths=[('Original Model',ROOT/'data/output/baselines/original_on_scenes/trassembler'/category/'test'/args.object_id),
-           ('Scene Crops Model',ROOT/'data/output/trassembler_h5/scene/all_objects/test'/args.object_id),
+           ('Complete Scene Model',ROOT/'data/output/trassembler_h5/scene/all_objects/test'/args.object_id),
            (f'{count}-object specialist',ROOT/'data/output/trassembler_h5/scene'/f'{count}_objects/test'/args.object_id)]
     colors=plt.get_cmap('tab10');object_color='#2677b8';scales=[];columns=[];provenance=[]
     for label,folder in paths:
@@ -91,12 +91,34 @@ def main():
     for index,obj in enumerate(source['objects']):
         mesh=trimesh.load(str(source_path.parent/Path(obj['cad']).with_name('cad.obj')),force='mesh')
         mesh.apply_transform(np.asarray(obj['source_to_scene']));world_reference.append((mesh,colors(index)))
-    for mode,label in [('original','Original Model'),('combined','Scene Crops Model')]:
+    for mode,label in [('original','Original Model'),('combined','Complete Scene Model')]:
         folder=ROOT/'data/output/scene_assemblies'/mode/'test'/args.scene_id
         assembly=json.loads((folder/'scene.json').read_text());by_id={o['object_id']:o for o in assembly['objects']}
         if set(by_id)!=set(refs) or assembly['placement']!='ground_truth':raise ValueError('Scene IDs or placement protocol differ')
         items=[(trimesh.load(str(folder/by_id[obj['object_id']]['placed_obj']),force='mesh'),colors(i)) for i,obj in enumerate(source['objects'])]
         scene_columns.append((label,items));scene_sources.append(dict(label=label,scene_metadata=str(folder/'scene.json')))
+    # Assemble specialist mesh previews with the same annotated transforms.
+    specialist_items=[];specialist_sources=[]
+    for index,obj in enumerate(source['objects']):
+        folder=ROOT/'data/output/trassembler_h5/scene'/f'{count}_objects/test'/obj['object_id']
+        metadata=json.loads((folder/'metadata.json').read_text())
+        for key,value in [('sample_id',obj['object_id']),('scene_id',args.scene_id),('reference_id',obj['reference_id']),('category',obj['category'])]:
+            if str(metadata.get(key))!=str(value):raise ValueError(f'Specialist metadata mismatch: {key}')
+        if metadata.get('status') not in ('success','skipped') or metadata.get('coordinate_system')!='normalized_object_local':
+            raise ValueError('Specialist output is not a valid normalized object prediction')
+        scale=float(metadata['reference_source_to_normalized_scale'])
+        if not np.isfinite(scale) or scale<=0:raise ValueError('Invalid specialist normalization')
+        transform=np.asarray(obj['source_to_scene'],dtype=float)@np.diag([1/scale,1/scale,1/scale,1.])
+        mesh_path=folder/'final.obj';mesh=trimesh.load(str(mesh_path),force='mesh')
+        original_vertices=mesh.vertices.copy();mesh.apply_transform(transform)
+        source_transform=np.asarray(obj['source_to_scene'],dtype=float)
+        expected=(original_vertices/scale)@source_transform[:3,:3].T+source_transform[:3,3]
+        if not np.allclose(mesh.vertices,expected):raise ValueError('Specialist scene transform check failed')
+        specialist_items.append((mesh,colors(index)))
+        specialist_sources.append(dict(object_id=obj['object_id'],mesh=str(mesh_path),checkpoint=metadata['model_checkpoint'],normalized_to_scene=transform.tolist()))
+    scene_columns.append((f'{count}-object specialist',specialist_items))
+    scene_sources.append(dict(label=f'{count}-object specialist',placement='ground_truth',objects=specialist_sources,
+                              representation='Mesh assembly for visualization; no STEP export or new evaluation implied'))
     annotation=json.loads((source_path.parent/'annotations.json').read_text());input_path=source_path.parent/annotation['image']
     scene_output=args.output_dir/f'{args.scene_id}_scene_model_columns.png'
     mask_path=source_path.parent/annotation['instance_mask']
@@ -113,7 +135,7 @@ def main():
         'Input scene is cropped for display only. All CAD panels share the same view, coordinate frame and display crop.',focus_box)
     manifest=dict(scene_id=args.scene_id,object_id=args.object_id,object_models=provenance,reference_object_cad=str(target_path),
         reference_scale=scales[0],input_crop=str(crop),scene_models=scene_sources,
-        layout=dict(top=['Reference image','Reference CAD'],bottom=[label for label,_ in columns],repeated_references=False),
+        layout=dict(top=['Reference image','Reference CAD'],bottom=[label for label,_ in columns],scene_bottom=[label for label,_ in scene_columns],repeated_references=False),
         object_display=object_display,scene_display=scene_display,
         object_figure=str(object_output),scene_figure=str(scene_output),selection='Explicit example; not selected as best case or representative sample')
     (args.output_dir/'model_comparison_manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

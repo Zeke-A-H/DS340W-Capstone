@@ -12,7 +12,7 @@ import textwrap
 
 ROOT=Path(__file__).resolve().parents[1]
 CONDITIONS=[('1_objects','1-object scenes'),('2_objects','2-object scenes'),
-            ('3_objects','3-object scenes'),('4_objects','4-object scenes'),('all_objects','Shared model / scene crops')]
+            ('3_objects','3-object scenes'),('4_objects','4-object scenes'),('all_objects','Complete Scene Model')]
 CATEGORIES=[('chair','Chair'),('table','Table'),('storagefurniture','Cabinet / storage')]
 LAYOUT_CHECKS=[]
 
@@ -176,7 +176,7 @@ def main():
     assert {r['sample_id'] for r in shared}=={r['sample_id'] for r in specialists}, 'Cannot compare policies on different test IDs'
     assert {r['sample_id'] for r in shared if r.get('partseg_accuracy') is not None} == {r['sample_id'] for r in specialists if r.get('partseg_accuracy') is not None}, 'Segmentation policies have different scored subsets; do not present this as a matched comparison'
     baseline_root=ROOT/'data/output/baselines'
-    shared_isolated_records=[];shared_isolated_table=['Shared model / isolated tests']
+    shared_isolated_records=[];shared_isolated_table=['Complete Scene Model / isolated tests']
     for category,_ in CATEGORIES:
         path=baseline_root/'shared_on_original/trassembler'/category/'metrics.json'
         report=json.loads(path.read_text()) if path.is_file() else {}
@@ -188,7 +188,7 @@ def main():
             segmentation_objects=metric.get('partseg_sample_count'),source=str(path)))
         shared_isolated_table += [number(metric.get('mean_cd')),number(metric.get('partseg_accuracy'),True),number(metric.get('partseg_instance_avg_iou'),True)]
     controlled=[];controlled_table=[]
-    for label,items in [('Scene-size specialists',specialists),('Shared model / scene crops',shared)]:
+    for label,items in [('Scene-size specialists',specialists),('Complete Scene Model',shared)]:
         row=[label]
         for category,display in CATEGORIES:
             selected=[r for r in items if r['category']==category]
@@ -202,7 +202,7 @@ def main():
             controlled.append(record)
             row += [number(record['cd']),number(record['seg_accuracy_pct']/100 if seg else None,True),number(record['seg_miou_pct']/100 if seg else None,True)]
         controlled_table.append(row)
-    category_records=controlled+[dict(policy='Shared model / isolated tests',category=r['category'],test_objects=r['test_objects'],
+    category_records=controlled+[dict(policy='Complete Scene Model / isolated tests',category=r['category'],test_objects=r['test_objects'],
         cd_objects=r['cd_objects'],cd=r['cd'],segmentation_objects=r['segmentation_objects'],
         seg_accuracy_pct=r['seg_accuracy_pct'],seg_miou_pct=r['seg_miou_pct']) for r in shared_isolated_records]
     category_display=controlled_table+[shared_isolated_table]
@@ -240,7 +240,7 @@ def main():
     figure_file(output/'matched_test_comparison.png',matched_headers,matched_table,
                 'Controlled comparison within each held-out scene-size group',
                 'Within each row, both policies evaluate the same test objects. Different rows contain different objects/categories. Coverage is shown specialist | shared. Lower CD and higher segmentation scores are better; these are per-object metrics, not full-scene placement metrics.',
-                [('Scene-size specialist',2,4),('Shared model / scene crops',5,7)])
+                [('Scene-size specialist',2,4),('Complete Scene Model',5,7)])
     # Original-trained baseline: same scene inputs, with missing runs left explicit.
     baseline_root=ROOT/'data/output/baselines'
     baseline_rows=[];baseline_table=[];matches=[]
@@ -274,12 +274,12 @@ def main():
                     shared_seg_accuracy=item.get('partseg_accuracy'),original_seg_accuracy=baseline.get('partseg_accuracy'),
                     shared_seg_miou=item.get('partseg_instance_avg_iou'),original_seg_miou=baseline.get('partseg_instance_avg_iou')))
         baseline_table.append(row)
-    shared_table=next(r for r in controlled_table if r[0]=='Shared model / scene crops')
+    shared_table=next(r for r in controlled_table if r[0]=='Complete Scene Model')
     headers=['Training / test domain']+['CD ↓','Seg Acc\n(%) ↑','Seg mIoU\n(%) ↑']*3
     comparison_rows=baseline_rows+[dict(training='scenes_shared',test_domain='scenes',category=r['category'],
         status='measured',test_objects=r['test_objects'],cd_objects=r['cd_objects'],cd=r['cd'],seg_accuracy_pct=r['seg_accuracy_pct'],
         seg_miou_pct=r['seg_miou_pct'],segmentation_objects=r['segmentation_objects'],
-        source=str(metric_root/'all_objects/test/metrics.json')) for r in controlled if r['policy']=='Shared model / scene crops']
+        source=str(metric_root/'all_objects/test/metrics.json')) for r in controlled if r['policy']=='Complete Scene Model']
     comparison_rows += shared_isolated_records
     csv_file(output/'original_model_comparison.csv',comparison_rows,list(baseline_rows[0]))
     csv_file(output/'comparison_matches.csv',matches,list(matches[0]))
@@ -314,7 +314,7 @@ def main():
         test_domain='Measured original test images; direct sampling without symmetry guidance or text retrieval') for r in measured_isolated]
     if isolated_row:paper_records += isolated_records
     shared_isolated_row=shared_isolated_table if any(r['status']=='measured' for r in shared_isolated_records) else None
-    shared_original_records=[dict(policy='Shared model / isolated tests',status=r['status'],category=r['category'],cd=r['cd'],
+    shared_original_records=[dict(policy='Complete Scene Model / isolated tests',status=r['status'],category=r['category'],cd=r['cd'],
         seg_accuracy_pct=r['seg_accuracy_pct'],seg_miou_pct=r['seg_miou_pct'],source=r['source'],
         test_domain='Pooled scene-trained checkpoints on original isolated test images') for r in shared_isolated_records]
     if shared_isolated_row:paper_records += shared_original_records
@@ -330,13 +330,13 @@ def main():
         'All values are measured project results. Original models / isolated tests uses 466 original single-object test images; Original models / scene crops uses 50 crops from 20 generated scenes. Scene-trained models use those same 50 crops. Crops preserve surrounding objects and occluders and use annotated boxes/categories. Image domains, test populations and annotation coverage differ. Original-model reruns disable symmetry guidance and text retrieval. Whole-scene overlap is evaluated separately. Dashes denote pending/unavailable metrics; CSV status identifies unfinished runs.',
         [(display,1+i*3,3+i*3) for i,(_,display) in enumerate(CATEGORIES)])
     # Separate scene-size rows retain their own test subsets and coverage.
-    type_rows=([isolated_row] if isolated_row else [])+([original_scene_row] if original_scene_row else [])+[[('Shared model / scene crops' if row[0]=='All scene sizes' else row[0]),*row[1:]] for row in category_table]+([shared_isolated_row] if shared_isolated_row else [])
+    type_rows=([isolated_row] if isolated_row else [])+([original_scene_row] if original_scene_row else [])+[[('Complete Scene Model' if row[0]=='All scene sizes' else row[0]),*row[1:]] for row in category_table]+([shared_isolated_row] if shared_isolated_row else [])
     if shared_isolated_row:
-        crop_index=next(i for i,row in enumerate(type_rows) if row[0]=='Shared model / scene crops')
-        isolated_index=next(i for i,row in enumerate(type_rows) if row[0]=='Shared model / isolated tests')
+        crop_index=next(i for i,row in enumerate(type_rows) if row[0]=='Complete Scene Model')
+        isolated_index=next(i for i,row in enumerate(type_rows) if row[0]=='Complete Scene Model / isolated tests')
         type_rows[crop_index],type_rows[isolated_index]=type_rows[isolated_index],type_rows[crop_index]
     type_records=[]
-    type_records += [dict(policy='Shared model / scene crops' if r['condition']=='All scene sizes' else r['condition'],
+    type_records += [dict(policy='Complete Scene Model' if r['condition']=='All scene sizes' else r['condition'],
         category=r['category'],cd=r['cd'],seg_accuracy_pct=r['seg_accuracy_pct'],seg_miou_pct=r['seg_miou_pct'],
         source=r['source'],test_domain='Project scene crops; matching scene-size test subset',
         test_objects=r['test_objects'],segmentation_objects=r['segmentation_objects']) for r in records]
@@ -414,11 +414,11 @@ def main():
         headers=['Scene group','Scenes','Scene CD ↓','Semantic surface\nAcc (%) ↑','Semantic surface\nmIoU (%) ↑','Instance surface\nIoU (%) ↑','Instance volume\nIoU (%) ↑','Volume\ncoverage']
         latex_file(output/'whole_scene_results.tex',headers,combined_table,'Complete-scene CD and semantic/instance overlap on the same scenes; annotated placement.')
         figure_file(output/'whole_scene_results.png',headers,combined_table,'',
-            'Shared model, annotated scene placement. Semantic overlap merges objects of the same category; instance overlap matches individual object IDs. Surface metrics compare triangle-surface voxels; volume IoU fills watertight meshes only, with coverage shown. Grid pitch = reference scene bbox diagonal / 64. CD uses the shared scene frame normalized by that diagonal. Means weight scenes equally. Supplied categories/IDs are used; these are not part-segmentation or object-detection scores.')
+            'Complete Scene Model, annotated scene placement. Semantic overlap merges objects of the same category; instance overlap matches individual object IDs. Surface metrics compare triangle-surface voxels; volume IoU fills watertight meshes only, with coverage shown. Grid pitch = reference scene bbox diagonal / 64. CD uses the shared scene frame normalized by that diagonal. Means weight scenes equally. Supplied categories/IDs are used; these are not part-segmentation or object-detection scores.')
     # Compare complete assemblies only when all models use the same scene IDs.
     expected={str(r['scene_id']):r for r in scene_rows}
     by_mode={};assembly_status={}
-    for mode,label in [('combined','Shared model'),('original','Original models')]:
+    for mode,label in [('combined','Complete Scene Model'),('original','Original models')]:
         folder=ROOT/'data/output/scene_assemblies'/mode/'test'
         entries={}
         for path in folder.glob('*/scene_evaluation.json'):
@@ -437,7 +437,7 @@ def main():
     (output/'whole_scene_models_status.json').write_text(json.dumps(assembly_status,indent=2)+'\n')
     if len(by_mode)==2:
         summaries=[];table=[]
-        for label in ('Original models','Shared model'):
+        for label in ('Original models','Complete Scene Model'):
             for count in (1,2,3,4,None):
                 selected=[r for r in by_mode[label].values() if count is None or r['object_count']==count]
                 values=lambda key:[r[key] for r in selected if r[key] is not None]
@@ -448,7 +448,7 @@ def main():
                     instance_volume_iou_pct=None if mean('mean_instance_volume_voxel_iou') is None else 100*mean('mean_instance_volume_voxel_iou'),
                     volume_scored_objects=sum(r['volume_scored_objects'] for r in selected),reference_objects=sum(r['object_count'] for r in selected),placement='ground_truth')
                 summaries.append(item)
-                table.append([('Original' if label=='Original models' else 'Shared')+' / '+('all scenes' if count is None else f'{count}-object'),
+                table.append([('Original' if label=='Original models' else 'Complete Scene Model')+' / '+('all scenes' if count is None else f'{count}-object'),
                     item['scenes'],number(item['scene_cd']),f"{item['semantic_surface_accuracy_pct']:.2f}",f"{item['semantic_surface_miou_pct']:.2f}",
                     f"{item['instance_surface_iou_pct']:.2f}",number(item['instance_volume_iou_pct']/100 if item['instance_volume_iou_pct'] is not None else None,True),
                     f"{item['volume_scored_objects']}/{item['reference_objects']}"])
@@ -456,7 +456,7 @@ def main():
         headers=['Model / test scenes','Scenes','Scene CD ↓','Semantic surface\nAcc (%) ↑','Semantic surface\nmIoU (%) ↑','Instance surface\nIoU (%) ↑','Instance volume\nIoU (%) ↑','Volume\ncoverage']
         latex_file(output/'whole_scene_models_summary.tex',headers,table,'Original and shared model assemblies on the same 20 reference scenes with annotated placement.')
         figure_file(output/'whole_scene_models_summary.png',headers,table,'',
-            'Matched scene IDs and annotated placements. Original = supplied category-specific checkpoints applied to scene crops; Shared = pooled scene-trained model. Scene CD and overlap use the same evaluation definitions and resolution. Surface/volume scores differ from object part-segmentation scores. Volume IoU excludes nonwatertight/invalid meshes with coverage shown. Category labels and object identities are supplied. Legacy shared prediction metadata lacks recorded inference options; final protocol equivalence still requires verification.')
+            'Matched scene IDs and annotated placements. Original = supplied category-specific checkpoints applied to scene crops; Complete Scene Model = pooled scene-trained model; object crops are reconstructed independently before assembly. Scene CD and overlap use the same evaluation definitions and resolution. Surface/volume scores differ from object part-segmentation scores. Volume IoU excludes nonwatertight/invalid meshes with coverage shown. Category labels and object identities are supplied. Legacy shared prediction metadata lacks recorded inference options; final protocol equivalence still requires verification.')
     training=[]
     for path in sorted((ROOT/'logs').glob('trassembler-*.log')):
         text=path.read_text(errors='replace')

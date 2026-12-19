@@ -1,4 +1,4 @@
-"""Evaluate the pooled scene-trained model on original isolated test images.
+"""Evaluate pooled or scene-size specialist models on original isolated images.
 
 No training. Retains scene-training preprocessing/statistics and uses direct sampling.
 """
@@ -41,40 +41,46 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('category',choices=['chair','table','storagefurniture'])
     parser.add_argument('--check_only',action='store_true')
+    parser.add_argument('--object_count',type=int,choices=[1,2,3,4],help='Use this scene-size specialist; omit for the pooled model')
     args=parser.parse_args();category=args.category
-    config=OmegaConf.load(MODEL/'.hydra/config.yaml')
-    if config.dataset!='scenes' or config.category!='scene' or config.get('object_count') is not None:
-        raise ValueError('Expected the pooled all-scenes geometry experiment')
-    required=[MODEL/'checkpoints/last.ckpt',MODEL/'mean_scale_stats.json',ADAPTER/'adapter_config.json',ADAPTER/'adapter_model.safetensors']
+    count=args.object_count
+    model=MODEL if count is None else ROOT/'data/ckpts/trassembler/scene'/f'scenes_{count}'
+    adapter=ADAPTER if count is None else ROOT/'data/ckpts/llamaft/scene'/f'{count}_objects/final'
+    output=OUTPUT if count is None else ROOT/'data/output/baselines/specialists_on_original'/f'{count}_objects'
+    config=OmegaConf.load(model/'.hydra/config.yaml')
+    if config.dataset!='scenes' or config.category!='scene' or config.get('object_count')!=count:
+        raise ValueError('Scene-trained checkpoint does not match the requested object-count condition')
+    required=[model/'checkpoints/last.ckpt',model/'mean_scale_stats.json',adapter/'adapter_config.json',adapter/'adapter_model.safetensors']
     split=ROOT/f'data/splits/{category}_test_ids.txt'
     ids=split.read_text().splitlines()
     required += [ROOT/f'data/blender_renderings/{i}.png' for i in ids]
     missing=[str(p) for p in required if not p.is_file()]
     if missing:raise FileNotFoundError(f'Missing inputs: {missing[:5]}')
-    experiment=dict(training='shared_all_scenes',test_domain='original',category=category,
-        adapter=str(ADAPTER),geometry_checkpoint=str(MODEL/'checkpoints/last.ckpt'),
-        checkpoint_mtime_ns=(MODEL/'checkpoints/last.ckpt').stat().st_mtime_ns,
-        adapter_mtime_ns=(ADAPTER/'adapter_model.safetensors').stat().st_mtime_ns,
-        statistics_sha256=hashlib.sha256((MODEL/'mean_scale_stats.json').read_bytes()).hexdigest(),
+    experiment=dict(training='shared_all_scenes' if count is None else 'scene_size_specialist',test_domain='original',category=category,
+        adapter=str(adapter),geometry_checkpoint=str(model/'checkpoints/last.ckpt'),
+        checkpoint_mtime_ns=(model/'checkpoints/last.ckpt').stat().st_mtime_ns,
+        adapter_mtime_ns=(adapter/'adapter_model.safetensors').stat().st_mtime_ns,
+        statistics_sha256=hashlib.sha256((model/'mean_scale_stats.json').read_bytes()).hexdigest(),
         split_sha256=hashlib.sha256(split.read_bytes()).hexdigest(),test_objects=len(ids),
         protocol=dict(reference_symmetry=False,reference_arc=False,text_retrieval=False,sampler_shift=.5,
                       input_preprocessing='scene_crop_400_bilinear',part_index_grouping='base_name',preserve_command_order=True))
+    if count is not None:experiment['training_object_count']=count
     print(json.dumps(experiment,indent=2),flush=True)
     if args.check_only:
-        print(json.dumps(plans(category,OUTPUT),indent=2));return
-    provenance=OUTPUT/category/'experiment.json'
+        print(json.dumps(plans(category,output,model=model,adapter=adapter),indent=2));return
+    provenance=output/category/'experiment.json'
     if provenance.exists() and json.loads(provenance.read_text())!=experiment:
         raise ValueError('Saved experiment differs; refusing to reuse predictions from different checkpoints/settings')
     provenance.parent.mkdir(parents=True,exist_ok=True)
     provenance.write_text(json.dumps(experiment,indent=2)+'\n')
     # Run the actual adapter -> geometry -> metric route before the full split.
-    smoke=OUTPUT/'smoke'/category
-    run(plans(category,smoke,1))
+    smoke=output/'smoke'/category
+    run(plans(category,smoke,1,model=model,adapter=adapter))
     report=json.loads((smoke/'trassembler'/category/'metrics.json').read_text())
     if report['overall']['successful_generations']!=1 or report['overall']['valid_cd_count']!=1:
         raise RuntimeError(f'One-object smoke failed; inspect {smoke} before spending time on the full split')
-    run(plans(category,OUTPUT))
-    print(f'COMPLETE shared model on isolated {category}: {OUTPUT/"trassembler"/category/"metrics.json"}',flush=True)
+    run(plans(category,output,model=model,adapter=adapter))
+    print(f'COMPLETE scene model (object_count={count}) on isolated {category}: {output/"trassembler"/category/"metrics.json"}',flush=True)
 
 
 if __name__=='__main__':main()
